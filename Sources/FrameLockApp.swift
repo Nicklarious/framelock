@@ -39,7 +39,7 @@ struct FrameLockApp: App {
                 .onAppear { model.bootstrap() }
         }
         .windowResizability(.contentMinSize)
-        .defaultSize(width: 440, height: 420)
+        .defaultSize(width: 440, height: 520)
         .commands {
             CommandGroup(replacing: .newItem) {}
             CommandMenu("Limiter") {
@@ -109,7 +109,7 @@ struct RootView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("FrameLock")
                     .font(.title2.weight(.semibold))
-                Text("Fn releases")
+                Text(model.capMode == .oneApp ? "One app · Fn releases" : "Whole Mac · Fn releases")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -187,6 +187,30 @@ struct RootView: View {
     private var optionsCard: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 10) {
+                Picker("Target", selection: $model.capMode) {
+                    ForEach(CapMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .disabled(model.isRunning)
+                .onChange(of: model.capMode) { _ in
+                    model.refreshAppList()
+                }
+
+                if model.capMode == .oneApp {
+                    Picker("App", selection: $model.targetBundleID) {
+                        if model.targetBundleID.isEmpty {
+                            Text("Pick an app").tag("")
+                        }
+                        ForEach(model.runningApps) { app in
+                            Text(app.pid == 0 ? "\(app.name) (not open)" : app.name)
+                                .tag(app.bundleID)
+                        }
+                    }
+                    .disabled(model.isRunning)
+                }
+
                 Toggle("HUD", isOn: $model.showHUD)
                 Toggle("Lock display Hz", isOn: $model.lockDisplay)
                     .disabled(model.isRunning)
@@ -273,6 +297,17 @@ struct SettingsPane: View {
             Toggle("On-screen HUD", isOn: $model.showHUD)
             Toggle("Lock display refresh when available", isOn: $model.lockDisplay)
             Toggle("Keep window on top", isOn: $model.keepOnTop)
+            Picker("Cap", selection: $model.capMode) {
+                ForEach(CapMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .disabled(model.isRunning)
+            if model.capMode == .oneApp {
+                LabeledContent("App") {
+                    Text(model.targetAppName)
+                }
+            }
             LabeledContent("Display") {
                 Text(String(format: "%.0f Hz", model.nativeHz))
             }

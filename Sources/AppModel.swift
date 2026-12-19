@@ -33,6 +33,49 @@ final class AppModel: ObservableObject {
             applyWindowLevel()
         }
     }
+    @Published var capMode: CapMode = .oneApp {
+        didSet {
+            persist()
+            if isRunning { applyRunningTarget() }
+        }
+    }
+    @Published var targetBundleID = "" {
+        didSet {
+            persist()
+            if isRunning { applyRunningTarget() }
+        }
+    }
+    @Published var runningApps: [ListedApp] = []
+
+    var targetAppName: String {
+        runningApps.first(where: { $0.bundleID == targetBundleID })?.name
+            ?? (targetBundleID.isEmpty ? "an app" : targetBundleID)
+    }
+
+    var capDetail: String {
+        capMode == .oneApp ? "Cap \(targetAppName) · Fn releases" : "Fn releases"
+    }
+
+    func currentTargets() -> [pid_t] {
+        FrameEngine.collectTargets(mode: capMode, bundleID: targetBundleID)
+    }
+
+    func refreshAppList() {
+        runningApps = FrameEngine.listedApps()
+        if capMode == .oneApp, targetBundleID.isEmpty,
+           let front = NSWorkspace.shared.frontmostApplication,
+           let id = front.bundleIdentifier,
+           runningApps.contains(where: { $0.bundleID == id }) {
+            targetBundleID = id
+        }
+        if capMode == .oneApp, !targetBundleID.isEmpty,
+           !runningApps.contains(where: { $0.bundleID == targetBundleID }) {
+            runningApps.insert(
+                ListedApp(bundleID: targetBundleID, name: targetAppName, pid: 0),
+                at: 0
+            )
+        }
+    }
 
     let engine = FrameEngine()
     let hotkeys = HotkeyMonitor()
@@ -69,14 +112,15 @@ final class AppModel: ObservableObject {
             refreshDisplay()
             return
         }
-        didLoad = true
         Watchdog.installSignalTraps()
         loadSettings()
+        didLoad = true
         wire()
         watchAccessibility()
         refreshTrust()
         startTrustPolling()
         refreshDisplay()
+        refreshAppList()
         _ = hotkeys.start()
         Permissions.requestAll()
         applyWindowLevel()
@@ -106,9 +150,9 @@ final class AppModel: ObservableObject {
             _ = displayCap.apply(maxFPS: fps)
             nativeHz = displayCap.nativeHz
         }
-        engine.start(fps: fps, displayHz: nativeHz)
-        status = String(format: "%.0f FPS", fps)
-        hud.update(fps: Int(fps), limiting: true, detail: "Fn releases")
+        engine.start(fps: fps, displayHz: nativeHz, mode: capMode, bundleID: targetBundleID)
+        status = runningStatus(fps)
+        hud.update(fps: Int(fps), limiting: true, detail: capDetail)
     }
 
     func promptAccessibility() {
@@ -135,6 +179,17 @@ final class AppModel: ObservableObject {
 
     func startLimiter() {
         guard !isRunning else { return }
+        refreshAppList()
+        if capMode == .oneApp {
+            if targetBundleID.isEmpty {
+                status = "Pick an app"
+                return
+            }
+            if currentTargets().isEmpty {
+                status = "Open \(targetAppName) first"
+                return
+            }
+        }
         _ = hotkeys.start()
 
         fps = clampToDisplay(fps)
@@ -147,21 +202,17 @@ final class AppModel: ObservableObject {
         refreshDisplay()
         let cap = fps
 
-        engine.start(fps: cap, displayHz: nativeHz)
+        engine.start(fps: cap, displayHz: nativeHz, mode: capMode, bundleID: targetBundleID)
         isRunning = true
         beginActivity()
         startTargetRefresh()
 
-        if notes.isEmpty {
-            status = String(format: "%.0f FPS", cap)
-        } else {
-            status = String(format: "%.0f FPS", cap) + " · " + notes.joined(separator: " · ")
-        }
+        status = runningStatus(cap, notes: notes)
 
         // HUD after this turn so we don't nest Auto Layout inside SwiftUI's display cycle.
         DispatchQueue.main.async { [weak self] in
             self?.applyHUD()
-            self?.hud.update(fps: Int(cap), limiting: true, detail: "Fn releases")
+            self?.hud.update(fps: Int(cap), limiting: true, detail: self?.capDetail ?? "Fn releases")
         }
     }
 
@@ -247,8 +298,9 @@ final class AppModel: ObservableObject {
             workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 DispatchQueue.main.async {
                     self?.refreshTrust()
+                    self?.refreshAppList()
                     if self?.isRunning == true {
-                        self?.engine.updateTargets(FrameEngine.collectTargets())
+                        self?.engine.updateTargets(self?.currentTargets() ?? [])
                     }
                 }
             }
@@ -260,7 +312,7 @@ final class AppModel: ObservableObject {
         let timer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.isRunning else { return }
-                self.engine.updateTargets(FrameEngine.collectTargets())
+                self.engine.updateTargets(self.currentTargets())
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -287,10 +339,27 @@ final class AppModel: ObservableObject {
         activity = nil
     }
 
+    private func applyRunningTarget() {
+        engine.updateTargets(currentTargets())
+        status = runningStatus(fps)
+        hud.update(fps: Int(fps), limiting: true, detail: capDetail)
+    }
+
+    private func runningStatus(_ cap: Double, notes: [String] = []) -> String {
+        var text = String(format: "%.0f FPS", cap)
+        if capMode == .oneApp {
+            text += " · \(targetAppName)"
+        }
+        if !notes.isEmpty {
+            text += " · " + notes.joined(separator: " · ")
+        }
+        return text
+    }
+
     private func applyHUD() {
         if showHUD, isRunning {
             hud.show()
-            hud.update(fps: Int(fps), limiting: true, detail: "Fn releases")
+            hud.update(fps: Int(fps), limiting: true, detail: capDetail)
         } else {
             hud.hide()
         }
@@ -303,11 +372,14 @@ final class AppModel: ObservableObject {
     }
 
     private func persist() {
+        guard didLoad else { return }
         let d = UserDefaults.standard
         d.set(fps, forKey: "fps")
         d.set(showHUD, forKey: "showHUD")
         d.set(lockDisplay, forKey: "lockDisplay")
         d.set(keepOnTop, forKey: "keepOnTop")
+        d.set(capMode.rawValue, forKey: "capMode")
+        d.set(targetBundleID, forKey: "targetBundleID")
     }
 
     private func loadSettings() {
@@ -323,6 +395,12 @@ final class AppModel: ObservableObject {
         }
         if d.object(forKey: "keepOnTop") != nil {
             keepOnTop = d.bool(forKey: "keepOnTop")
+        }
+        if let raw = d.string(forKey: "capMode"), let mode = CapMode(rawValue: raw) {
+            capMode = mode
+        }
+        if let id = d.string(forKey: "targetBundleID") {
+            targetBundleID = id
         }
     }
 }

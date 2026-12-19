@@ -2,6 +2,25 @@ import AppKit
 import Darwin
 import Foundation
 
+enum CapMode: String, CaseIterable, Identifiable {
+    case oneApp
+    case wholeMac
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .oneApp: return "One app"
+        case .wholeMac: return "Whole Mac"
+        }
+    }
+}
+
+struct ListedApp: Identifiable, Hashable {
+    var id: String { bundleID }
+    let bundleID: String
+    let name: String
+    let pid: pid_t
+}
+
 /// System-wide software frame cap. Regular GUI apps are given one display
 /// slice of runtime per output frame, then SIGSTOP'd until the next slot.
 /// WindowServer, the Dock, and FrameLock itself stay running so Fn and the
@@ -52,7 +71,7 @@ final class FrameEngine: @unchecked Sendable {
         return running
     }
 
-    func start(fps: Double, displayHz: Double) {
+    func start(fps: Double, displayHz: Double, mode: CapMode = .wholeMac, bundleID: String? = nil) {
         stopInternal(resume: true)
         lock.lock()
         running = true
@@ -60,7 +79,7 @@ final class FrameEngine: @unchecked Sendable {
 
         Emergency.clear()
         Watchdog.start(parentPid: getpid())
-        updateTargets(Self.collectTargets())
+        updateTargets(Self.collectTargets(mode: mode, bundleID: bundleID))
 
         let thread = Thread { [weak self] in
             self?.run(fps: Self.clampFPS(fps), displayHz: max(displayHz, 30))
@@ -93,7 +112,35 @@ final class FrameEngine: @unchecked Sendable {
         Emergency.writePids(pids)
     }
 
-    static func collectTargets() -> [pid_t] {
+    private static func isExcluded(_ id: String?) -> Bool {
+        guard let id else { return false }
+        return denyBundleIDs.contains(id)
+            || id.hasPrefix("com.apple.accessibility")
+            || id.hasPrefix("com.apple.wallpaper")
+    }
+
+    static func listedApps() -> [ListedApp] {
+        let selfPid = getpid()
+        var seen = Set<String>()
+        var result: [ListedApp] = []
+        for app in NSWorkspace.shared.runningApplications {
+            let pid = app.processIdentifier
+            guard pid > 1, pid != selfPid else { continue }
+            guard app.activationPolicy == .regular else { continue }
+            guard let id = app.bundleIdentifier, !id.isEmpty else { continue }
+            if isExcluded(id) { continue }
+            guard seen.insert(id).inserted else { continue }
+            let name = app.localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            result.append(ListedApp(
+                bundleID: id,
+                name: (name?.isEmpty == false ? name! : id),
+                pid: pid
+            ))
+        }
+        return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    static func collectTargets(mode: CapMode = .wholeMac, bundleID: String? = nil) -> [pid_t] {
         let selfPid = getpid()
         let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
         var seen = Set<pid_t>()
@@ -101,15 +148,16 @@ final class FrameEngine: @unchecked Sendable {
         for app in NSWorkspace.shared.runningApplications {
             let pid = app.processIdentifier
             guard pid > 1, pid != selfPid else { continue }
-            if let id = app.bundleIdentifier, denyBundleIDs.contains(id) { continue }
-            if let id = app.bundleIdentifier, id.hasPrefix("com.apple.accessibility") { continue }
-            if let id = app.bundleIdentifier, id.hasPrefix("com.apple.wallpaper") { continue }
+            if isExcluded(app.bundleIdentifier) { continue }
+            if mode == .oneApp {
+                guard let bundleID, !bundleID.isEmpty, app.bundleIdentifier == bundleID else { continue }
+            }
             let include: Bool
             switch app.activationPolicy {
             case .regular:
                 include = true
             case .accessory:
-                include = (pid == frontPid)
+                include = mode == .wholeMac && pid == frontPid
             default:
                 include = false
             }
