@@ -2,6 +2,10 @@
 
 Native macOS frame-rate limiter for the whole Mac (Swift + SwiftUI). App Sandbox stays off so the event tap and process pacer can work.
 
+
+<img src="docs/images/window.png" width="440" alt="FrameLock window with a 60 FPS cap, HUD and display-Hz options, and Start cap">
+
+
 - Caps **this Mac**, not one game window
 - **Fn / Globe** always releases, even when another app is focused
 - Software pacer for 60 Hz panels, plus **display-refresh lock** when the panel actually offers a lower Hz
@@ -55,5 +59,7 @@ MIT. Copyright (c) 2026 Nicklarious. See [LICENSE](LICENSE).
 
 ## See also
 
+- [DataWhy](https://github.com/Nicklarious/datawhy) — names what fills System Data
+- [SearchNarrow](https://github.com/Nicklarious/searchnarrow) — understands a search, then narrows it
 - [PulseClick](https://github.com/Nicklarious/pulseclick) — auto clicker
 - [PulseReplay](https://github.com/Nicklarious/pulsereplay) — record and play back keys and mouse
